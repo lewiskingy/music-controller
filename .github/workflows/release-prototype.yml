@@ -55,14 +55,13 @@ jobs:
     uses: ./.github/workflows/firmware.yml
     with:
       release_version: ${{ needs.version.outputs.version }}
-  gateway:
-    needs: version
-    uses: ./.github/workflows/gateway.yml
   draft:
-    needs: [version, installer, firmware, gateway]
+    needs: [version, installer, firmware]
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      packages: read
+      attestations: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -75,6 +74,29 @@ jobs:
         with:
           name: music-controller-windows
           path: dist/release
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: oras-project/setup-oras@v1
+        with:
+          version: 1.2.3
+      - name: Reuse this commit's verified gateway for RC and stable
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          commit=$(git rev-parse HEAD)
+          record="ghcr.io/lewiskingy/music-controller-gateway:candidate-$commit"
+          for attempt in {1..60}; do
+            if digest=$(oras resolve "$record"); then break; fi
+            sleep 10
+          done
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          oras pull "${record%:*}@$digest" -o candidate
+          python scripts/gateway_candidate.py "$commit" candidate
+          cp candidate/gateway-{release,provenance}.json dist/release/
       - name: Package gateway from the tested commit
         env:
           VERSION: ${{ needs.version.outputs.version }}

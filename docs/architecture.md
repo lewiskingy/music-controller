@@ -26,7 +26,7 @@ Audio flows directly from Music Assistant to Sonos/Cast/other players. Gateway W
 
 ## Deployment ownership
 
-This repository is the source of the reusable gateway, firmware, contracts and enclosure. Atlas consumes a pinned gateway release separately; it is not part of the setup required by this repository. New unified releases use `vX.Y.Z`; historical `gateway-v…` tags remain available. Consumers build gateway images from source rather than pulling a published registry image.
+This repository is the source of the reusable gateway, firmware, contracts and enclosure. Atlas consumes a pinned gateway release separately; it is not part of the setup required by this repository. New unified releases use `vX.Y.Z`; historical `gateway-v…` tags remain available. Consumers can [verify and pull a tested gateway image by digest](releases.md#gateway-images) or build the source archive locally.
 
 Device preferences are authoritative in local NVS. The gateway forwards settings changes only to online controllers and waits for acknowledgement; it does not queue offline changes. Provider-logo overrides are gateway state, persisted in its `/data` volume.
 

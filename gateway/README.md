@@ -79,7 +79,7 @@ python -m pytest gateway/tests -q
 
 To run without Docker, provide the same environment variables through your local process manager/environment and run `python gateway/app.py`. It listens on `0.0.0.0:8080`, so restrict host access appropriately. The `.env` file is consumed by Compose; Python does not load it automatically.
 
-Build only the gateway image with `docker build -t music-controller-gateway:local gateway`. CI tests and builds this component independently of firmware. No registry image publication is configured yet; release consumers build from a pinned checkout.
+Build only the gateway image with `docker build -t music-controller-gateway:local gateway`. CI tests and builds this component independently of firmware. For deployment, see [verified GHCR images](../docs/releases.md#gateway-images). Keep the local build for development.
 
 ## Device capabilities
 
@@ -169,9 +169,9 @@ release/pin update is still needed for Atlas deployment.
 ## Unified release version
 
 New releases use the repository's main `vX.Y.Z` tag for both firmware and gateway.
-Deployments that build this gateway from a pinned checkout (including Atlas)
+Deployments that build this gateway from a pinned checkout
 should use that tag; separate `gateway-v…` tags remain historical. The release
-includes a gateway source archive, not a registry-published image. The Windows
+includes the gateway source archive and a digest reference to its tested image. The Windows
 [installer](../installer/README.md) can reuse or generate the matching
 `CONTROLLER_DEVICE_TOKEN` and explicitly export its environment setting. Apply
 that setting to the container yourself; no Music Assistant credentials go onto

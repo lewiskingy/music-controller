@@ -32,7 +32,7 @@ jobs:
   gateway:
     needs: changes
     if: needs.changes.outputs.gateway == 'true'
-    uses: ./.github/workflows/gateway.yml
+    uses: ./.github/workflows/gateway-checks.yml
   installer:
     needs: changes
     if: needs.changes.outputs.installer == 'true'
