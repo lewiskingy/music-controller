@@ -2,45 +2,114 @@ name: Music Controller gateway
 on:
   push:
     branches: [main]
-    paths:
-      - 'gateway/**'
-      - 'contracts/**'
-      - '.github/workflows/gateway.yml'
-      - '!gateway/**/*.md'
   workflow_dispatch:
-  workflow_call:
 permissions:
   contents: read
+concurrency:
+  group: gateway-candidate-${{ github.sha }}
+  cancel-in-progress: false
+env:
+  IMAGE: ghcr.io/lewiskingy/music-controller-gateway
 jobs:
-  test-and-build:
+  checks:
+    uses: ./.github/workflows/gateway-checks.yml
+    with:
+      export-image: ${{ github.event_name == 'push' && github.repository == 'lewiskingy/music-controller' }}
+  publish:
+    needs: checks
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'lewiskingy/music-controller'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
-          cache: pip
-          cache-dependency-path: gateway/requirements.txt
-      - name: Install gateway dependencies
-        run: python -m pip install -r gateway/requirements.txt pytest==8.4.2
-      - name: Test validation, authentication and relay against a fake Music Assistant
-        run: python -m pytest gateway/tests -q
-      - name: Validate example deployment
-        run: docker compose --env-file gateway/.env.example -f gateway/compose.yml --profile web config --quiet
-      - name: Validate frontend routing
-        run: docker run --rm -e CONTROLLER_HOST=controller.example.net -e MA_HTTP_UPSTREAM=host.docker.internal:8095 -v "$PWD/gateway/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2 caddy validate --config /etc/caddy/Caddyfile
-      - name: Build gateway container
-        run: docker build -t music-controller-gateway:ci gateway
-      - name: Smoke test container health
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: tested-gateway
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - id: push
+        name: Push the smoke-tested single-platform image
         run: |
           set -euo pipefail
-          docker run -d --name gateway-smoke -e MA_USERNAME=test -e MA_PASSWORD=test music-controller-gateway:ci
-          trap 'docker rm -f gateway-smoke' EXIT
-          for attempt in {1..20}; do
-            if docker exec gateway-smoke python -c "import urllib.request; urllib.request.urlopen('http://localhost:8080/health')"; then
-              exit 0
-            fi
-            sleep 1
-          done
-          docker logs gateway-smoke
-          exit 1
+          docker load -i gateway.tar
+          tag="$IMAGE:build-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          docker tag music-controller-gateway:ci "$tag"
+          docker push --platform linux/amd64 "$tag" | tee push.log
+          digest=$(awk '/digest: sha256:/ {print $3}' push.log)
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest-build-provenance@v3
+        id: attest
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+      - name: Emit Atlas v1 gateway descriptor
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          mkdir candidate
+          cp "$BUNDLE" candidate/gateway-provenance.json
+          python scripts/gateway_candidate.py "$GITHUB_SHA" candidate --create "$DIGEST"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gateway-candidate
+          path: candidate/
+          overwrite: true
+  verify:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      attestations: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: gateway-candidate
+          path: candidate
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: oras-project/setup-oras@v1
+        with:
+          version: 1.2.3
+      - name: Verify provenance and smoke-test a fresh pull by digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+        run: |
+          set -euo pipefail
+          ref=$(python scripts/gateway_candidate.py "$GITHUB_SHA" candidate)
+          test "$ref" = "$IMAGE@$DIGEST"
+          docker pull --platform linux/amd64 "$ref"
+          test "$(docker inspect --format '{{.Os}}/{{.Architecture}}' "$ref")" = linux/amd64
+          bash scripts/smoke_gateway.sh "$ref"
+      - name: Publish verified discovery record once per commit
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          record="$IMAGE:candidate-$GITHUB_SHA"
+          if oras resolve "$record" 2>lookup.log; then
+            echo "Candidate already recorded. Preserving the first tested digest."
+            exit 0
+          fi
+          grep -Ei 'not found|manifest_unknown' lookup.log || { cat lookup.log; exit 1; }
+          oras push "$record" --artifact-type application/vnd.atlas.gateway.v1+json \
+            gateway-release.json:application/json gateway-provenance.json:application/json
