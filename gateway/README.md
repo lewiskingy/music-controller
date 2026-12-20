@@ -119,7 +119,13 @@ While visible, the page checks availability every five seconds after the last
 check. If the gateway becomes unreachable or your controller disconnects,
 saving and resetting are disabled. The selected controller and unsaved edits
 stay on the page while it reconnects. Reconnecting never submits changes.
-Switching controllers or leaving the page discards the draft.
+Switching controllers or resetting defaults asks before discarding a draft.
+The page requests a browser warning if you leave with edits or a pending save.
+While saving, the controller selector and editing controls are locked. The page
+shows the device ID and confirms success only for its acknowledged write.
+On failure, correct the problem and choose Save or Reset defaults again. If
+the outcome is unconfirmed, check the controller first. It may already have
+saved the values. The page never automatically retries a write.
 
 The existing authenticated `/device/ws` accepts `controller/settings/state`
 reports locally, without forwarding them to Music Assistant. Browser PUTs send a
