@@ -6,17 +6,121 @@ import uuid
 from urllib.parse import urlsplit
 from aiohttp import web
 
-PAGE = '''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Controller settings</title>
+PAGE = r'''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Controller settings</title>
 <style>body{font:18px system-ui;background:#101c18;color:#eee;max-width:560px;margin:24px auto;padding:16px}label{display:block;margin:20px 0}input,select,button{font:inherit;padding:12px;max-width:100%;box-sizing:border-box}input,select{display:block;width:100%}button{margin:8px 8px 0 0}p{line-height:1.5}</style>
 <h1>Controller settings</h1><p><a style="color:#8edbb1" href="settings/providers" id="provider-icons-link">Manage provider icons</a></p><p>Settings are saved on the selected device. Auto currently uses the battery timeout because USB detection is unavailable.</p>
-<label>Connected controller<select id="device"></select></label><form id="form"><label>Battery timeout (seconds)<input id="battery" type="number" min="0" max="86400" required></label><label>USB / external timeout (seconds)<input id="usb" type="number" min="0" max="86400" required></label><p>0 means always on.</p><label>Power mode<select id="mode"><option value="0">Auto (unknown: battery)</option><option value="1">Battery</option><option value="2">USB / external</option></select></label><button id="save">Save</button><button id="reset" type="button">Reset defaults</button></form><p id="status" role="status"></p>
+<label>Controller<select id="device" disabled></select></label>
+<p id="connection" role="status">Connecting…</p><p id="defaults"></p>
+<form id="form"><label>Battery timeout (seconds)<input id="battery" type="number" min="0" max="86400" required></label><label>USB / external timeout (seconds)<input id="usb" type="number" min="0" max="86400" required></label><p>0 means always on.</p><label>Power mode<select id="mode"><option value="0">Auto (unknown: battery)</option><option value="1">Battery</option><option value="2">USB / external</option></select></label><button id="save" disabled>Save</button><button disabled id="reset" type="button">Reset defaults</button></form><p id="status" role="status"></p>
 <script>
-const base=location.pathname.replace(/\\/$/,'');document.getElementById('provider-icons-link').href=base+'/providers';let devices={};let busy=false;
-const el=id=>document.getElementById(id);
-function fill(){const d=devices[el('device').value];if(!d)return;el('battery').value=d.battery_seconds;el('usb').value=d.usb_seconds;el('mode').value=d.power_mode;el('status').textContent='Power source: unknown. Defaults: battery '+d.battery_default+'s; USB '+d.usb_default+'s.';}
-async function refresh(){try{const r=await fetch(base+'/api');if(!r.ok)throw Error('Cannot load devices');devices=await r.json();const old=el('device').value;el('device').replaceChildren(...Object.keys(devices).map(id=>new Option(id,id)));if(devices[old])el('device').value=old;el('save').disabled=el('reset').disabled=!Object.keys(devices).length;fill();if(!Object.keys(devices).length)el('status').textContent='No compatible controller connected. Reconnect or update its firmware.';}catch(e){el('status').textContent=e.message;}}
-async function save(reset){if(busy)return;busy=true;el('save').disabled=el('reset').disabled=true;el('status').textContent='Waiting for device to save…';try{const r=await fetch(base+'/api/'+encodeURIComponent(el('device').value),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({battery_seconds:reset?-1:Number(el('battery').value),usb_seconds:reset?-1:Number(el('usb').value),power_mode:reset?0:Number(el('mode').value)})});const d=await r.json();if(!r.ok)throw Error(d.error||'Save failed');devices[el('device').value]=d;fill();el('status').textContent='Saved on device.';}catch(e){el('status').textContent=e.message;}finally{busy=false;el('save').disabled=el('reset').disabled=false;}}
-el('device').onchange=fill;el('form').onsubmit=e=>{e.preventDefault();save(false)};el('reset').onclick=()=>save(true);refresh();
+const base = location.pathname.replace(/\/$/, '');
+const el = id => document.getElementById(id);
+el('provider-icons-link').href = base + '/providers';
+
+let devices = {};
+let selected = '';
+let dirty = false;
+let busy = false;
+let reachable = false;
+let generation = 0;
+
+function render() {
+  const device = devices[selected];
+  const online = reachable && Boolean(device);
+  el('device').disabled = busy || !reachable || !selected;
+  el('save').disabled = el('reset').disabled = busy || !online;
+  for (const id of ['battery', 'usb', 'mode']) el(id).disabled = busy || !selected;
+
+  let message = 'Connected';
+  if (!reachable) message = 'Cannot reach the gateway. Reconnecting…';
+  else if (!selected) message = 'No compatible controller connected. Waiting for a controller…';
+  else if (!device) message = 'Controller disconnected. Waiting for it to reconnect…';
+  if (el('connection').textContent !== message) el('connection').textContent = message;
+  if (!online || busy || dirty) return;
+  el('battery').value = device.battery_seconds;
+  el('usb').value = device.usb_seconds;
+  el('mode').value = device.power_mode;
+  el('defaults').textContent = 'Defaults: battery ' + device.battery_default +
+    's, USB ' + device.usb_default + 's.';
+}
+
+function updateDevices(snapshot) {
+  devices = snapshot;
+  reachable = true;
+  const ids = Object.keys(devices);
+  // Never switch the target when another device is the only one online.
+  if (!selected) selected = ids[0] || '';
+  if (selected && !devices[selected]) ids.unshift(selected);
+  const selector = el('device');
+  const names = ids.map(id => devices[id] ? id : id + ' (offline)');
+  if (names.length !== selector.length ||
+      names.some((name, i) => selector.options[i].text !== name)) {
+    selector.replaceChildren(...ids.map((id, i) => new Option(names[i], id)));
+    selector.value = selected;
+  }
+  render();
+}
+
+async function refresh() {
+  const started = generation;
+  try {
+    if (busy || document.hidden) return;
+    const response = await fetch(base + '/api', {signal: AbortSignal.timeout(5000)});
+    if (!response.ok) throw Error();
+    const snapshot = await response.json();
+    if (started === generation) updateDevices(snapshot);
+  } catch {
+    if (started === generation) {
+      reachable = false;
+      render();
+    }
+  } finally {
+    setTimeout(refresh, 5000);
+  }
+}
+
+async function save(reset) {
+  if (busy || !reachable || !devices[selected]) return;
+  generation++;
+  busy = true;
+  render();
+  el('status').textContent = 'Waiting for device to save…';
+  try {
+    const response = await fetch(base + '/api/' + encodeURIComponent(selected), {
+      method: 'PUT', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        battery_seconds: reset ? -1 : Number(el('battery').value),
+        usb_seconds: reset ? -1 : Number(el('usb').value),
+        power_mode: reset ? 0 : Number(el('mode').value)
+      }),
+      signal: AbortSignal.timeout(15000)
+    });
+    const data = await response.json();
+    if (!response.ok) throw Error(data.error || 'Save failed');
+    devices[selected] = data;
+    dirty = false;
+    el('status').textContent = 'Saved on device.';
+  } catch (error) {
+    el('status').textContent = error.message;
+  } finally {
+    busy = false;
+    render();
+  }
+}
+
+el('device').onchange = () => {
+  selected = el('device').value;
+  dirty = false;
+  el('status').textContent = '';
+  render();
+};
+el('form').oninput = () => {
+  dirty = true;
+  el('status').textContent = 'Unsaved changes';
+};
+el('form').onsubmit = event => { event.preventDefault(); save(false); };
+el('reset').onclick = () => save(true);
+refresh();
 </script></html>'''
 
 class DeviceSettings:
