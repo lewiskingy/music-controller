@@ -68,6 +68,8 @@ Secrets stay in the gateway environment and private device NVS; never commit the
 
 ## Local development and tests
 
+The settings browser tests require Google Chrome or Chromium on PATH. They use a temporary profile, a loopback server and simulated controllers.
+
 From the repository root:
 
 ```sh
@@ -112,6 +114,12 @@ timeouts in seconds, select Auto/Battery/USB mode, or reset to provisioned defau
 Auto currently uses battery timing because reliable USB detection is unresolved.
 Defaults are 30 seconds on battery and 0 (always on) externally. Values are saved
 on each device, not in the gateway volume; offline devices reject changes.
+
+While visible, the page checks availability every five seconds after the last
+check. If the gateway becomes unreachable or your controller disconnects,
+saving and resetting are disabled. The selected controller and unsaved edits
+stay on the page while it reconnects. Reconnecting never submits changes.
+Switching controllers or leaving the page discards the draft.
 
 The existing authenticated `/device/ws` accepts `controller/settings/state`
 reports locally, without forwarding them to Music Assistant. Browser PUTs send a
