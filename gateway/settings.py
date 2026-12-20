@@ -79,29 +79,53 @@ async function refresh() {
   }
 }
 
+function canDiscard() {
+  return !dirty || window.confirm('Discard unsaved changes for ' + selected + '?');
+}
+
+function showOutcome(message) {
+  el('status').textContent = message;
+}
+
 async function save(reset) {
-  if (busy || !reachable || !devices[selected]) return;
+  if (busy || !reachable || !devices[selected] || (reset && !canDiscard())) return;
+  const target = selected;
+  const values = {
+    battery_seconds: reset ? -1 : Number(el('battery').value),
+    usb_seconds: reset ? -1 : Number(el('usb').value),
+    power_mode: reset ? 0 : Number(el('mode').value)
+  };
+  const retry = reset ? 'Reset defaults' : 'Save';
+  const uncertain = 'Save unconfirmed for ' + target +
+    '. Verify the device before choosing ' + retry + ' again.';
   generation++;
   busy = true;
   render();
-  el('status').textContent = 'Waiting for device to save…';
+  showOutcome('Saving on ' + target + '…');
   try {
-    const response = await fetch(base + '/api/' + encodeURIComponent(selected), {
+    const response = await fetch(base + '/api/' + encodeURIComponent(target), {
       method: 'PUT', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({
-        battery_seconds: reset ? -1 : Number(el('battery').value),
-        usb_seconds: reset ? -1 : Number(el('usb').value),
-        power_mode: reset ? 0 : Number(el('mode').value)
-      }),
-      signal: AbortSignal.timeout(15000)
+      body: JSON.stringify(values), signal: AbortSignal.timeout(15000)
     });
     const data = await response.json();
-    if (!response.ok) throw Error(data.error || 'Save failed');
-    devices[selected] = data;
+    if (!response.ok) {
+      if ([400, 403, 409, 502].includes(response.status) && data.error) {
+        showOutcome('Save failed for ' + target + '. ' + data.error + '. Try ' + retry + ' again.');
+      } else {
+        showOutcome(uncertain);
+      }
+      return;
+    }
+    if (data.device_id !== target || data.saved !== true) {
+      showOutcome(uncertain);
+      return;
+    }
+    devices[target] = data;
     dirty = false;
-    el('status').textContent = 'Saved on device.';
-  } catch (error) {
-    el('status').textContent = error.message;
+    showOutcome('Saved on device ' + target + '.');
+  } catch {
+    // The write may have reached the device. Never retry automatically.
+    showOutcome(uncertain);
   } finally {
     busy = false;
     render();
@@ -109,15 +133,24 @@ async function save(reset) {
 }
 
 el('device').onchange = () => {
+  if (busy || !canDiscard()) {
+    el('device').value = selected;
+    return;
+  }
   selected = el('device').value;
   dirty = false;
-  el('status').textContent = '';
+  showOutcome('');
   render();
 };
 el('form').oninput = () => {
   dirty = true;
-  el('status').textContent = 'Unsaved changes';
+  showOutcome('Unsaved changes');
 };
+window.addEventListener('beforeunload', event => {
+  if (!dirty && !busy) return;
+  event.preventDefault();
+  event.returnValue = true;
+});
 el('form').onsubmit = event => { event.preventDefault(); save(false); };
 el('reset').onclick = () => save(true);
 refresh();
